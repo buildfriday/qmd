@@ -5,6 +5,7 @@
 ### Fixed
 
 - Keep local embedding inputs in a single evaluation batch so pooled embeddings cover the full input (#1121). Run `qmd embed --force` to refresh existing vectors.
+- Index documents by `(hash, collection, active)` so `qmd update` and `qmd cleanup` find orphaned vector rows with an index seek. Without `sqlite_stat1`, SQLite 3.54 walked the whole collection for every vector row, and `qmd update` took minutes on large indexes. Existing indexes rebuild this index once when opened.
 
 ## [2.9.0] - 2026-11-17
 

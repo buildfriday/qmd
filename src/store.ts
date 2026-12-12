@@ -1363,6 +1363,30 @@ function rebuildFTSForCjkNormalization(db: Database): void {
   }
 }
 
+const DOCUMENTS_HASH_INDEX_COLUMNS = "hash,collection,active";
+
+function documentsHashIndexColumns(db: Database): string {
+  const rows = db.prepare(`PRAGMA index_info('idx_documents_hash')`).all() as { name: string }[];
+  return rows.map(row => row.name).join(",");
+}
+
+/**
+ * idx_documents_hash covers (hash, collection, active), so a lookup by a vector
+ * row's hash and collection seeks its entries with or without `sqlite_stat1`.
+ * With `hash` alone, SQLite without statistics planned the orphaned
+ * partition-row check through idx_documents_collection and walked the whole
+ * collection for every vector row. A store created before the wider index gets
+ * it once, in a double-checked IMMEDIATE transaction like applyVersionedStep's.
+ */
+function ensureDocumentsHashIndex(db: Database): void {
+  if (documentsHashIndexColumns(db) === DOCUMENTS_HASH_INDEX_COLUMNS) return;
+  db.transaction(() => {
+    if (documentsHashIndexColumns(db) === DOCUMENTS_HASH_INDEX_COLUMNS) return;
+    db.exec(`DROP INDEX IF EXISTS idx_documents_hash`);
+    db.exec(`CREATE INDEX idx_documents_hash ON documents(hash, collection, active)`);
+  }).immediate();
+}
+
 function initializeDatabase(db: Database): void {
   try {
     loadSqliteVec(db);
@@ -1408,7 +1432,7 @@ function initializeDatabase(db: Database): void {
   `);
 
   db.exec(`CREATE INDEX IF NOT EXISTS idx_documents_collection ON documents(collection, active)`);
-  db.exec(`CREATE INDEX IF NOT EXISTS idx_documents_hash ON documents(hash)`);
+  ensureDocumentsHashIndex(db);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_documents_path ON documents(path, active)`);
 
   // Cache table for LLM API calls
@@ -3660,6 +3684,14 @@ const ORPHANED_VECTOR_COUNT_SQL = `
 `;
 
 /**
+ * True for a partition row (`vr`, its collection `ci`) whose hash no active
+ * document of that collection holds; idx_documents_hash covers all three terms.
+ */
+export const ORPHANED_PARTITION_ROW_SQL = `NOT EXISTS (
+  SELECT 1 FROM documents d WHERE d.hash = vr.hash AND d.collection = ci.name AND d.active = 1
+)`;
+
+/**
  * Count embedding chunks whose hash is not referenced by any active document.
  * Reads `content_vectors` only, so this works even when sqlite-vec is unavailable (#768).
  */
@@ -3705,9 +3737,7 @@ export function cleanupOrphanedVectors(db: Database): number {
       const orphanRows = db.prepare(`
         SELECT vr.id FROM ${VEC_ROWS_TABLE} vr
         JOIN ${VEC_COLLECTION_IDS_TABLE} ci ON ci.id = vr.collection_id
-        WHERE NOT EXISTS (
-          SELECT 1 FROM documents d WHERE d.hash = vr.hash AND d.collection = ci.name AND d.active = 1
-        )
+        WHERE ${ORPHANED_PARTITION_ROW_SQL}
       `).all() as { id: number }[];
       const orphanedChunks = (db.prepare(ORPHANED_VECTOR_COUNT_SQL).get() as { c: number }).c;
       if (orphanRows.length === 0 && orphanedChunks === 0) {
@@ -3786,7 +3816,7 @@ function vectorRepackPlan(db: Database, dropOrphans: boolean = false): VecRepack
       FROM ${VEC_ROWS_TABLE} vr
       JOIN ${VEC_COLLECTION_IDS_TABLE} ci ON ci.id = vr.collection_id
       JOIN ${layout.shadow.rowids} r ON r.rowid = vr.id
-      WHERE NOT EXISTS (SELECT 1 FROM documents d WHERE d.hash = vr.hash AND d.collection = ci.name AND d.active = 1)
+      WHERE ${ORPHANED_PARTITION_ROW_SQL}
       GROUP BY r.chunk_id
     `).all() as { chunkId: number; n: number }[];
     for (const row of rows) orphansByChunk.set(row.chunkId, row.n);
