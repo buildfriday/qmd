@@ -1687,6 +1687,8 @@ export class LlamaCpp implements LLM {
         try {
           this.rerankContexts.push(await model.createRankingContext({
             contextSize: LlamaCpp.RERANK_CONTEXT_SIZE,
+            // One evaluation per document: the 512 default splits most chunks in two, which is slower on CUDA and drifts further from CPU scores.
+            batchSize: LlamaCpp.RERANK_CONTEXT_SIZE,
             ...(threads > 0 ? { threads } : {}),
           }));
         } catch (error) {
