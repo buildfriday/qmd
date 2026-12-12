@@ -5,6 +5,8 @@
 ### Fixed
 
 - Keep local embedding inputs in a single evaluation batch so pooled embeddings cover the full input (#1121). Run `qmd embed --force` to refresh existing vectors.
+- Release Bun SQLite connections when they are closed, as better-sqlite3 does. `bun:sqlite`'s default `close()` kept the connection open until every prepared statement was garbage collected, so the WAL was not checkpointed at close and, on Windows, the database file stayed locked (`EBUSY` on delete). Under Bun, a statement prepared on `store.internal.db` now throws once the store is closed, as it already did under Node.
+- Start the MCP daemon from a TypeScript checkout under Node on Windows, or from a checkout path containing `#` or `%`, by passing tsx's loader to `--import` as a `file://` URL; a bare `D:\...` path failed with `ERR_UNSUPPORTED_ESM_URL_SCHEME`. Under Bun the daemon now runs the source without the tsx loader.
 
 ## [2.9.0] - 2026-11-17
 
